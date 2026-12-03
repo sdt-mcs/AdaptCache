@@ -1,34 +1,79 @@
 # AdaptCache
 
-This revision changes the simulator and training semantics. It is not a verified reproduction of the numerical tables in the submitted manuscript. Original experiment outputs must not be mixed with this revision.
+Code accompanying **AdaptCache: Multi-Agent Learning of Parameterized Service Caching for UAV Edge Computing in Post-Disaster Response**.
 
-## Environment and quick checks
+## Versions
 
-Python >=3.10, CPU. Install with `python -m pip install -r requirements.txt`.
-Run `python -m unittest discover -s tests -v` before experiments.
+The `main` branch contains the authors' original experimental implementation. The fixed tag [`paper-jsa-submission`](https://github.com/sdt-mcs/AdaptCache/tree/paper-jsa-submission) identifies this source release. Subsequent implementation changes are kept on [`development`](https://github.com/sdt-mcs/AdaptCache/tree/development).
 
+## Installation
+
+Python 3.10 or later is recommended. The simulator and learners run on CPU.
+
+```bash
+python -m pip install -r requirements.txt
 ```
-python run.py --method adaptcache --episodes 2 --n_eval 1 --logdir logs_smoke
-python run.py --method seqdqn --episodes 2 --n_eval 1 --logdir logs_smoke
-python run.py --method seqdqn --eval_only --model_from logs_smoke/main/seqdqn/seed0 --tag _reload --n_eval 1 --logdir logs_smoke
-python sweep.py --exp main --seeds 20 --workers 1 --episodes 3000 --logdir logs_corrected
-python stats.py --logdir logs_corrected --out results
+
+## Running experiments
+
+Train and evaluate one run with the default parameters:
+
+```bash
+python run.py --method adaptcache --seed 0 --episodes 3000
 ```
 
-Choose worker count to fit the machine. The full main experiment is expensive; smoke runs do not validate manuscript rankings. Use a new output directory when changing configuration or source; incompatible existing output directories raise an error. Evaluation of learners requires a checkpoint.
+Run the main comparison and ablations:
 
-## Simulation model
+```bash
+python sweep.py --exp main --seeds 20 --workers 1 --episodes 3000
+python sweep.py --exp ablation --seeds 20 --workers 1 --episodes 3000
+```
 
-- Default movement: nine destinations `{250,500,750}²`, at most 5 m per slot, reselected every slot. Controllers use the same destination set.
-- Default provisioning: one FIFO reservation timeline per UAV shared by forwarded tasks and service downloads. Existing cache stays active during provisioning; an entire requested configuration activates at a subsequent slot boundary after all its new services finish downloading. New requests are ignored while a reconfiguration is pending. Cache content is initially preinstalled without transfer cost. Prefetch traffic is scheduled bytes, not necessarily bytes delivered before the horizon. Update cost counts accepted configuration changes.
-- Legacy modes are explicit: `--set movement=direction prefetch=ideal enforce_energy=false`. These retain old modeling assumptions but do not undo bug fixes; they do not reproduce old results automatically.
-- If propulsion for a slot is unaffordable, the UAV becomes inactive permanently, without a return-flight model. An unaffordable CPU job is rejected. Energy for started computation is reserved in full.
-- Future completions enter an event heap and settle in chronological order after all UAV CPUs advance for the slot. Duplicate cancellation uses outcomes known before a slot's CPU simulation; intra-slot cancellation is not modeled.
-- The episode is finite. Generation stops at T, processing drains, and the terminal transition includes drain task rewards and computation energy. No additional propulsion is charged during drain (an explicit post-horizon accounting assumption). Deadline-capped latency is averaged over unique resolved tasks; late and dropped tasks contribute their deadlines. Training targets stop bootstrap at episode termination.
-- Construction seed determines device-type region assignment; evaluation reset seed controls subsequent episode randomness. Thus different training seeds also carry different layouts.
+Adjust `--workers` to the available CPU and memory. `--hp` overrides learner parameters, for example `--hp lr=1e-4 target_every=200`. Each run writes its arguments to `args.json`, its training history to `train.jsonl`, and evaluation results to `eval.json`. Learned policies are saved as `model.pt`. Use separate log directories for different configurations. The archive contains source code; trained checkpoints and experiment logs are not bundled.
 
-## Reporting and limitations
+Robustness evaluation loads the models from the main experiment. Fleet-size and sensitivity experiments train their own policies:
 
-Summaries use seed-level episode means, paired t and paired Wilcoxon tests with separate Holm correction across baselines for each metric/load. The output field is `p_w_holm`, replacing `p_u_holm`. Shared seed indices alone do not establish valid experimental pairing; preserve and document scene generation. The tests are not a substitute for trace-matched evaluation or a statistical design review.
+```bash
+python sweep.py --exp robust --seeds 20 --workers 1
+python sweep.py --exp scale --seeds 5 --workers 1 --episodes 3000
+python sweep.py --exp sens --seeds 5 --workers 1 --episodes 3000
+```
 
-See `FIX_CHECKLIST.md` for changes and validation status. No license has been selected. Checkpoints and original evaluation logs are not included. Full training and manuscript-number reproduction remain pending.
+Use `python run.py --help` and `python sweep.py --help` for all options. The commands above use source defaults; any experiment-specific overrides must be supplied explicitly.
+
+## Tables and figures
+
+```bash
+python stats.py --logdir logs --out results
+cd plots
+python fig_overall.py
+python fig_energy_convergence.py
+python fig_adapt.py
+python fig_ablation.py
+python fig_sensitivity.py
+python fig_scale.py
+```
+
+| Script | Output |
+| --- | --- |
+| `stats.py` | `results/summary.json`, `summary.csv`, `tables.tex` |
+| `fig_overall.py` | `overall_final.pdf` |
+| `fig_energy_convergence.py` | `fig2_auxiliary_v5_Final.pdf` |
+| `fig_adapt.py` | `fig3_dynamic_scalability.pdf` |
+| `fig_ablation.py` | `fig4_ablation_extended.pdf` |
+| `fig_sensitivity.py` | `fig5_sensitivity_v2.pdf` |
+| `fig_scale.py` | `fig_scale.pdf` |
+
+Figures are written to `figs/`. Complete the corresponding experiment groups before aggregating or plotting their outputs.
+
+## Source layout
+
+- `acsim/scenario.py`: service catalog, device types, workload and physical parameters.
+- `acsim/env.py`: mobility, task processing, caching, offloading and metric collection.
+- `acsim/marl.py`: QMIX, IQL and sequential value-based policies.
+- `acsim/pg.py`: MAPPO and MADDPG baselines.
+- `acsim/heuristics.py`: non-learning controllers.
+- `run.py`, `sweep.py`: individual runs and experiment groups.
+- `stats.py`, `plots/`: aggregation and visualization.
+
+This release preserves the original simulator assumptions, including directional movement and service prefetching that does not consume task-forwarding capacity. The development branch uses different model and accounting choices and should be evaluated separately.

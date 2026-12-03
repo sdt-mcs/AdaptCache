@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Plot ablation results from the experiment summary."""
+"""Fig. 6 (fig4_ablation_extended.pdf): 2x3 ablation panels, layout follows ablation_pe.py.
+w/o Adaptive = Fixed-Weight run, w/o Coord = IQL run (same training, reported once)."""
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

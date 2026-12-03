@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Aggregate evaluation logs and compute seed-level confidence intervals and paired tests."""
+"""Aggregate eval.json logs -> summary.json, CSV and LaTeX tables with
+95% CIs and significance tests against ADAPTCACHE.
+
+Per-seed value = mean over that seed's evaluation episodes; statistics are
+taken across seeds (independent training runs). Tests: paired t-test and
+Mann-Whitney U (two-sided), each Holm-corrected over baselines.
+
+  python stats.py --logdir logs --out results
+"""
 import argparse
 import glob
 import json
@@ -82,11 +90,11 @@ def compare(ps, ref="adaptcache", metrics=METRICS):
             b = np.array([ps[meth][s][m] for s in common])
             if len(common) >= 2 and np.any(a != b):
                 pt[meth] = float(st.ttest_rel(a, b).pvalue)
-                pu[meth] = float(st.wilcoxon(a - b, alternative="two-sided", method="auto").pvalue)
+                pu[meth] = float(st.mannwhitneyu(a, b, alternative="two-sided").pvalue)
         for meth, p in holm(pt).items():
             summ[meth][m]["p_t_holm"] = p
         for meth, p in holm(pu).items():
-            summ[meth][m]["p_w_holm"] = p
+            summ[meth][m]["p_u_holm"] = p
     return summ
 
 
@@ -96,7 +104,7 @@ def fmt(d, m, digits=1, pct=False):
     s = f"{d[m]['mean']:.{digits}f}"
     if not np.isnan(d[m]["ci"]):
         s += f"$\\pm${d[m]['ci']:.{digits}f}"
-    p1, p2 = d[m].get("p_t_holm"), d[m].get("p_w_holm")
+    p1, p2 = d[m].get("p_t_holm"), d[m].get("p_u_holm")
     if p1 is not None and p2 is not None and max(p1, p2) < 0.05:
         s += "$^{*}$"
     return s
@@ -190,14 +198,14 @@ def main():
     open(os.path.join(a.out, "tables.tex"), "w").write("\n\n".join(tex))
     # flat csv for quick inspection
     with open(os.path.join(a.out, "summary.csv"), "w") as f:
-        f.write("group,setting,method,metric,mean,ci,p_t_holm,p_w_holm,n\n")
+        f.write("group,setting,method,metric,mean,ci,p_t_holm,p_u_holm,n\n")
 
         def dump(group, setting, sm):
             for meth, d in sm.items():
                 for m, v in d.items():
                     if isinstance(v, dict):
                         f.write(f"{group},{setting},{meth},{m},{v['mean']},{v['ci']},"
-                                f"{v.get('p_t_holm', '')},{v.get('p_w_holm', '')},{d['n']}\n")
+                                f"{v.get('p_t_holm', '')},{v.get('p_u_holm', '')},{d['n']}\n")
         for g, sub in allsum.items():
             if g == "sens":
                 dump(g, "medium", sub)

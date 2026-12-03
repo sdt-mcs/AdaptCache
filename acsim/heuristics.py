@@ -1,4 +1,4 @@
-"""Random, centroid-based and mission-phase controllers."""
+"""Non-learning controllers: Random, Greedy, Rule-Phase."""
 import numpy as np
 from . import scenario as S
 from .env import MOVE_VEC, knapsack, N_MOVE
@@ -11,13 +11,6 @@ def move_toward(cur, tgt):
         return 0
     cand = cur[None] + MOVE_VEC * S.DELTA_D
     return int(np.argmin(((cand - tgt[None]) ** 2).sum(1)))
-
-
-def destination(env, cur, target):
-    if env.cfg["movement"] == "direction":
-        return move_toward(cur, target)
-    points = np.array([(x, y) for x in (250., 500., 750.) for y in (250., 500., 750.)])
-    return int(((points - target) ** 2).sum(1).argmin())
 
 
 class RandomPolicy:
@@ -47,7 +40,7 @@ class GreedyPolicy:
         for m in range(M):
             mine = env.pos[nearest == m]
             if len(mine):
-                move[m] = destination(env, env.upos[m], mine.mean(0))
+                move[m] = move_toward(env.upos[m], mine.mean(0))
         over = None
         if env.t % self.refresh == 0 and env.global_counts.sum() > 0:
             c = knapsack(env.global_counts + 1e-6 * S.RANK ** -1.0, env.size)
@@ -84,7 +77,10 @@ def station_points(M):
 
 
 class RulePhasePolicy:
-    """Select zone destinations and cache templates from the mission phase."""
+    """What an operator would configure from the mission plan: each UAV hovers
+    over its assigned zone (the collapse-zone UAV follows teams to the rest
+    point during shift rotation) and installs the zone x phase cache template
+    whenever the phase changes. Uses the nominal map, as an operator would."""
     name = "rule"
     needs_training = False
 
@@ -103,7 +99,7 @@ class RulePhasePolicy:
             tgt = self.pts[m]
             if ph == "rotation" and self.zones[m] == 0:
                 tgt = S.REST_POINT + (tgt - S.ZONES["collapse"])
-            move[m] = destination(env, env.upos[m], tgt)
+            move[m] = move_toward(env.upos[m], tgt)
             want = self.zones[m] * 3 + pi
             if env.tmpl_id[m] != want:
                 tmpl[m] = want

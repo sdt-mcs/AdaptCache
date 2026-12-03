@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Rank tuning settings by mean probe reward over the final 300 episodes."""
+"""Rank hyper-parameter settings of the `tune` sweep by the greedy-policy probe reward
+over the last 300 training episodes, averaged over methods and seeds."""
 import glob, json, os, sys
 import numpy as np
 

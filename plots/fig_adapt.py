@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Plot cache-weight trajectories with confidence intervals across seeds."""
+"""Fig. 5 (fig3_dynamic_scalability.pdf): (alpha, beta, gamma) of ADAPTCACHE around the two phase
+transitions and around a burst at t=450, read from traces.npz of the main runs.
+Mean over seeds, evaluation episodes and UAVs; 5-slot moving average; band = 95% CI over seeds."""
 import glob
 import os
 
@@ -33,8 +35,7 @@ def smooth(y, k=5):
 
 
 def band(ax, t, X, name):
-    X = np.array([smooth(row) for row in X])
-    mu = X.mean(0)
+    mu = smooth(X.mean(0))
     h = st.t.ppf(0.975, max(len(X) - 1, 1)) * X.std(0, ddof=1) / np.sqrt(len(X)) if len(X) > 1 else 0 * mu
     ax.plot(t, mu, color=COL[name], lw=2.2, label=f"$\\{name}$")
     ax.fill_between(t, mu - h, mu + h, color=COL[name], alpha=0.15, lw=0)

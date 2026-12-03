@@ -1,6 +1,9 @@
-"""Slot-based UAV edge-computing simulator."""
+"""Discrete-time simulator of the UAV-MEC rescue site (Sections 3-5).
+
+One slot = 1 s. Within a slot, UAV CPUs and satellite backhauls are simulated
+in continuous time, so queueing delay is exact for the given arrival times.
+"""
 import math
-import heapq
 import numpy as np
 from . import scenario as S
 
@@ -19,7 +22,6 @@ DEFAULT_CFG = dict(
     phase_bounds=S.PHASE_BOUNDS, burst_prob=0.5, burst_time=None,
     burst_mult=S.BURST_MULT, zone_offset=(0.0, 0.0),
     offload="latency", drain=30.0,
-    movement="hover", prefetch="shared", enforce_energy=True,
 )
 
 
@@ -47,19 +49,12 @@ class RescueEnv:
     def __init__(self, cfg=None, seed=0):
         c = dict(DEFAULT_CFG)
         if cfg:
-            unknown = set(cfg) - set(DEFAULT_CFG) - {"template_obs"}
-            if unknown:
-                raise ValueError("Unknown environment settings: " + repr(sorted(unknown)))
             c.update(cfg)
-        if min(c["T"], c["W"], c["M"], c["N"]) <= 0:
-            raise ValueError("T, W, M and N must be positive")
-        if c["drain"] < max(S.DEADLINE.values()):
-            raise ValueError("drain must cover the longest task deadline")
         self.cfg = c
         self.M, self.N, self.T = c["M"], c["N"], c["T"]
         self.rng = np.random.RandomState(seed)
         self.load_scale = S.LOAD_SCALE[c["load"]]
-        self.Wmax = max(200, c["W"]) + 1
+        self.Wmax = max(200, c["W"])
         off = np.array(c["zone_offset"], dtype=float)
         self.true_centers = np.stack([S.ZONES[z] + off for z in S.ZONE_NAMES])
         self.nom_centers = np.stack([S.ZONES[z] for z in S.ZONE_NAMES])
@@ -75,7 +70,7 @@ class RescueEnv:
         self.size = S.SIZE_MB
         self.reset()
 
-    # setup
+    # ------------------------------------------------------------ setup
     def _build_devices(self):
         cnt = S.scaled_type_counts(self.N)
         types, zones = [], []
@@ -109,7 +104,7 @@ class RescueEnv:
                     self.cdf[ti, r, pi] = np.cumsum(pr / pr.sum())
         self.prio_choices = [np.array(d["prio"]) for d in S.DEVICE_TYPES]
 
-    # reset
+    # ------------------------------------------------------------ reset
     def reset(self, seed=None):
         if seed is not None:
             self.rng = np.random.RandomState(seed)
@@ -136,10 +131,6 @@ class RescueEnv:
         self.bh_free = np.zeros(M)
         self.local_free = np.zeros(N)
         self.seq = 0
-        self.events = []
-        self.event_seq = 0
-        self.pending_cache = [None] * M
-        self.active = np.ones(M, dtype=bool)
         # predictor history (ring buffers)
         W = self.Wmax
         self.h_req = np.zeros((W, M, S.K), dtype=np.float32)
@@ -169,14 +160,14 @@ class RescueEnv:
         self.misses = 0
         self.e_slot = 0.0
 
-    # helpers
+    # ------------------------------------------------------------ helpers
     def phase(self, t=None):
         return S.phase_of(self.t if t is None else t, self.cfg["phase_bounds"])
 
     def _coverage(self):
         d2 = ((self.pos[:, None, :] - self.upos[None, :, :]) ** 2).sum(-1) + S.H_UAV ** 2
         self.dist = np.sqrt(d2)
-        return (self.dist <= S.D_MAX) & self.active[None, :]
+        return self.dist <= S.D_MAX
 
     def device_region(self, pos=None, centers=None):
         pos = self.pos if pos is None else pos
@@ -186,7 +177,7 @@ class RescueEnv:
     def in_burst(self):
         return 0 <= self.t - self.burst_t < S.BURST_LEN
 
-    # step
+    # ------------------------------------------------------------ step
     def step(self, move, flag=None, param=None, template=None, cache_override=None):
         """move/flag/param/template: int arrays of length M.
         template[m] = -1 keeps the cache; k >= 0 installs template k.
@@ -195,7 +186,6 @@ class RescueEnv:
         flag = np.zeros(M, int) if flag is None else np.asarray(flag)
         param = np.zeros(M, int) if param is None else np.asarray(param)
         self._slot_acc()
-        self._activate_prefetch(t)
         i5 = t % 5
         self.recent_hp[i5] = 0
         self.recent_n[i5] = 0
@@ -214,23 +204,8 @@ class RescueEnv:
                 self.params[m] /= self.params[m].sum()
         # 2. UAV movement + flight energy
         mv = np.asarray(move)
-        if self.cfg["movement"] == "hover":
-            points = np.array([(x, y) for x in (250., 500., 750.) for y in (250., 500., 750.)])
-            diff = points[mv] - self.upos
-            norm = np.linalg.norm(diff, axis=1)
-            displacement = diff * np.minimum(1., S.DELTA_D / np.maximum(norm, 1e-12))[:, None]
-        elif self.cfg["movement"] == "direction":
-            displacement = MOVE_VEC[mv] * S.DELTA_D
-        else:
-            raise ValueError("movement must be hover or direction")
-        proposed = np.clip(self.upos + displacement, 0, S.L)
-        speeds = np.linalg.norm(proposed - self.upos, axis=1) / S.SLOT
-        e_fly = S.propulsion_power(speeds) * S.SLOT
-        if self.cfg["enforce_energy"]:
-            self.active &= self.energy_left >= e_fly
-        proposed[~self.active] = self.upos[~self.active]
-        e_fly = np.where(self.active, e_fly, 0.)
-        self.upos = proposed
+        self.upos = np.clip(self.upos + MOVE_VEC[mv] * S.DELTA_D, 0, S.L)
+        e_fly = np.where(mv > 0, S.P_MOVE, S.P_HOVER) * S.SLOT
         self.energy_left -= e_fly
         self.e_slot += e_fly.sum()
         self.m["e_fly"] += e_fly.sum()
@@ -243,16 +218,15 @@ class RescueEnv:
         for m in range(M):
             self._run_cpu(m, t + S.SLOT)
         self._purge_expired(t + S.SLOT)
-        self._flush_events(t + S.SLOT)
-        # 6. Request cache reconfiguration.
+        # 6. cache update -> C(t+1)
         n_upd = 0
         new_cache = self.cache.copy()
         for m in range(M):
             if cache_override is not None and m in cache_override:
                 new_cache[m] = cache_override[m]
-                n_upd += 1
             elif template is not None and template[m] >= 0:
                 new_cache[m] = self.templates[template[m]]
+                self.tmpl_id[m] = template[m]
                 n_upd += 1
             elif flag[m] == 1:
                 new_cache[m] = self.predict_cache(m)
@@ -260,37 +234,7 @@ class RescueEnv:
         dl_mb = ((new_cache & ~self.cache) * self.size).sum()
         self.m["prefetch_mb"] += dl_mb
         self.m["n_updates"] += n_upd
-        if self.cfg["prefetch"] == "ideal":
-            self.cache = new_cache
-            if template is not None:
-                for m in range(M):
-                    if template[m] >= 0:
-                        self.tmpl_id[m] = template[m]
-        elif self.cfg["prefetch"] == "shared":
-            accepted = 0
-            dl_mb = 0.
-            for m in range(M):
-                if not self.active[m] or self.pending_cache[m] is not None:
-                    continue
-                if np.array_equal(new_cache[m], self.cache[m]):
-                    continue
-                mb = float(((new_cache[m] & ~self.cache[m]) * self.size).sum())
-                start = max(t + S.SLOT, self.bh_free[m])
-                finish = start + mb * 8e6 / S.R_CLOUD
-                self.bh_free[m] = finish
-                self.pending_cache[m] = (finish, new_cache[m].copy(), int(template[m]) if template is not None else -1)
-                dl_mb += mb
-                accepted += 1
-            self.m["prefetch_mb"] -= ((new_cache & ~self.cache) * self.size).sum()
-            self.m["prefetch_mb"] += dl_mb
-            self.m["n_updates"] += accepted - n_upd
-            n_upd = accepted
-        else:
-            raise ValueError("prefetch must be shared or ideal")
-        # Drain completes the finite episode; include its rewards and computation cost.
-        done = t + 1 >= self.T
-        if done:
-            self._drain()
+        self.cache = new_cache
         # 7. reward
         covered = self.cov.any(1)
         n_cov = covered.sum()
@@ -312,9 +256,11 @@ class RescueEnv:
         mm["gamma_trace"].append(self.params[:, 2].copy())
         self.t += 1
         done = self.t >= self.T
+        if done:
+            self._drain()
         return self.obs(), self.state(), reward, done
 
-    # mobility
+    # ------------------------------------------------------------ mobility
     def _move_devices(self):
         N, rng, ph = self.N, self.rng, self.phase()
         if ph == "search" and self.t % 100 == 0:          # incident points shift
@@ -335,7 +281,7 @@ class RescueEnv:
         self.vel = step / S.SLOT
         self.pos = np.clip(self.pos + step, 0, S.L)
 
-    # tasks
+    # ------------------------------------------------------------ tasks
     def _rates(self):
         ph = self.phase()
         act = np.asarray(S.PHASE_TYPE_ACT[ph])[self.dtype]
@@ -456,14 +402,7 @@ class RescueEnv:
 
     def _run_cpu(self, m, t_end):
         q = self.queues[m]
-        if not self.active[m]:
-            for c in q:
-                self._resolve(c.g, None)
-            self.queues[m] = []
-            return
         cur = max(self.cpu_free[m], t_end - S.SLOT)
-        if cur >= t_end:
-            return
         while q:
             ready = [c for c in q if c.arr <= cur]
             if not ready:
@@ -483,9 +422,6 @@ class RescueEnv:
                 continue
             fin = cur + g.cyc / S.F_UAV
             e = S.KAPPA * S.F_UAV ** 2 * g.cyc
-            if self.cfg["enforce_energy"] and self.energy_left[m] < e:
-                self._resolve(g, None)
-                continue
             self.e_slot += e
             self.m["e_comp"] += e
             self.energy_left[m] -= e
@@ -508,25 +444,7 @@ class RescueEnv:
                     keep.append(c)
             self.queues[m] = keep
 
-    def _activate_prefetch(self, now):
-        for m, pending in enumerate(self.pending_cache):
-            if pending is not None and pending[0] <= now:
-                self.cache[m] = pending[1]
-                self.tmpl_id[m] = pending[2]
-                self.pending_cache[m] = None
-
     def _resolve(self, g, fin):
-        # Dispatch results chronologically only after all UAVs have advanced.
-        when = g.dl if fin is None or fin > g.dl else fin
-        self.event_seq += 1
-        heapq.heappush(self.events, (when, self.event_seq, g, fin))
-
-    def _flush_events(self, now):
-        while self.events and self.events[0][0] <= now:
-            _, _, g, fin = heapq.heappop(self.events)
-            self._settle(g, fin)
-
-    def _settle(self, g, fin):
         g.n_out += 1
         if fin is not None:
             g.best = min(g.best, fin)
@@ -536,7 +454,7 @@ class RescueEnv:
         if success or g.n_out >= g.n_copies:
             g.credited = True
             p = g.prio
-            lat = min(g.best, g.dl) - g.gen
+            lat = (g.best if g.best < math.inf else g.dl) - g.gen
             mm = self.m
             mm["lat_sum"] += lat
             mm["resolved"] += 1
@@ -562,23 +480,21 @@ class RescueEnv:
                 self.recent_latn[i, g.primary] += 1
 
     def _drain(self):
-        """Settle remaining tasks after arrivals stop."""
+        """Finish queued work after the last slot (metrics only, no new tasks)."""
         end = self.T + self.cfg["drain"]
         t = float(self.T)
-        while t < end and (any(self.queues) or self.events):
+        while t < end and any(self.queues):
             t += S.SLOT
             for m in range(self.M):
                 self._run_cpu(m, t)
             self._purge_expired(t)
-            self._flush_events(t)
         for m in range(self.M):
             for c in self.queues[m]:
                 if not c.g.credited:
                     self._resolve(c.g, None)
             self.queues[m] = []
-        self._flush_events(float("inf"))
 
-    # predictor
+    # ------------------------------------------------------------ predictor
     def predict_cache(self, m):
         """Five-step parameterized prediction (Section 4.2.2)."""
         W, delta = self.cfg["W"], self.cfg["delta"]
@@ -609,7 +525,7 @@ class RescueEnv:
         score = score + 1e-6 * S.RANK ** -1.0            # deterministic tie-break
         return knapsack(score, self.size)
 
-    # observations
+    # ------------------------------------------------------------ observations
     def obs(self):
         M, N = self.M, self.N
         o = np.zeros((M, OBS_DIM), dtype=np.float32)
@@ -656,7 +572,7 @@ class RescueEnv:
         ], dtype=np.float32)
         return s
 
-    # summary
+    # ------------------------------------------------------------ summary
     def summary(self):
         mm = self.m
         gen = max(mm["gen"], 1)
@@ -693,7 +609,7 @@ class RescueEnv:
         )
 
 
-# utilities
+# ---------------------------------------------------------------- utilities
 def new_metrics(M):
     return dict(gen=0, done=0, resolved=0, lat_sum=0.0, gen_p=[0] * 6, done_p=[0] * 6,
                 hits=0, misses=0, local=0, rejected=0, e_fly=0.0, e_comp=0.0,

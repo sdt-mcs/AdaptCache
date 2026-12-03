@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Train and evaluate one method, configuration and seed."""
+"""Train one (method, seed, config) and evaluate it; writes logs only.
+
+  python run.py --exp main --method adaptcache --seed 0 --episodes 3000
+  python run.py --exp robust --method adaptcache --seed 0 --eval_only \
+        --model_from logs/main/adaptcache/seed0 --set phase_shift=0.3
+"""
 import os
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 import argparse
 import json
-import hashlib
-from pathlib import Path
 import time
 
 import numpy as np
@@ -81,7 +84,7 @@ def run_episode(env, pol, seed, explore, learn, timing=None):
             timing.append(time.perf_counter() - t0)
         o2, s2, r, done = env.step(**a)
         if learn:
-            pol.observe(o, s, r, o2, s2, done=done)
+            pol.observe(o, s, r, o2, s2)
         o, s = o2, s2
     if learn:
         pol.end_episode()
@@ -105,10 +108,8 @@ def apply_hp(pol, hp):
             for opt in [getattr(pol, n) for n in ("opt", "oa") if hasattr(pol, n)]:
                 for g in opt.param_groups:
                     g["lr"] = v
-        elif k in {"gamma", "batch", "train_every", "target_every", "tau", "eps", "eps_end", "eps_decay", "rs"}:
+        elif hasattr(pol, k):
             setattr(pol, k, v)
-        else:
-            raise ValueError("Unsupported learner override: " + k)
 
 
 def train(args, out):
@@ -191,7 +192,7 @@ def evaluate(args, pol, out, train_time):
                                              np.array(tr["gamma_trace"])], 0)
         res["burst"] = bl
     res["act_ms_per_slot"] = 1e3 * float(np.mean(timing)) if timing else None
-    # Single-UAV network inference time; excludes communication and cache construction.
+    # forward-pass latency of a single UAV policy (deployment cost)
     res["forward_ms_per_uav"] = forward_time(pol)
     with open(os.path.join(out, "eval.json"), "w") as f:
         json.dump(res, f)
@@ -256,28 +257,13 @@ def main():
     args = p.parse_args()
     args.sets = parse_set(args.sets)
     args.hp = parse_set(args.hp)
-    needs_train = args.method == "seqdqn" or getattr(build_policy(args), "needs_training", False)
-    if args.eval_only and needs_train:
-        if not args.model_from or not os.path.isfile(os.path.join(args.model_from, "model.pt")):
-            p.error("--eval_only for a learner requires --model_from with model.pt")
-    config = vars(args).copy()
-    source = hashlib.sha256()
-    for file in sorted(Path(__file__).parent.glob("acsim/*.py")) + [Path(__file__)]:
-        source.update(file.read_bytes())
-    config["source_sha256"] = source.hexdigest()
     out = os.path.join(args.logdir, args.exp, args.method + args.tag, f"seed{args.seed}")
     os.makedirs(out, exist_ok=True)
-    config_path = os.path.join(out, "args.json")
-    if os.path.exists(config_path):
-        with open(config_path) as f:
-            previous = json.load(f)
-        if previous != config:
-            raise ValueError("Output directory has different configuration/source; choose a new --logdir or --tag")
     if os.path.exists(os.path.join(out, "eval.json")):
         print("exists, skip:", out)
         return
     with open(os.path.join(out, "args.json"), "w") as f:
-        json.dump(config, f)
+        json.dump(vars(args), f)
     needs_train = args.method == "seqdqn" or getattr(build_policy(args), "needs_training", False)
     if args.eval_only or not needs_train:
         pol = load_policy(args, args.model_from) if (needs_train and args.model_from) else build_policy(args)

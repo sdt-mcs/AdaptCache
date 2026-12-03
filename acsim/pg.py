@@ -1,4 +1,4 @@
-"""Discrete-action MAPPO and MADDPG baselines."""
+"""Policy-gradient baselines: MAPPO and MADDPG (discrete actions, 126 per UAV)."""
 import numpy as np
 import torch
 import torch.nn as nn
@@ -60,11 +60,11 @@ class MAPPO:
         self._last = a
         return self.decode(a)
 
-    def observe(self, o, s, r, o2, s2, done=False):
+    def observe(self, o, s, r, o2, s2):
         R = self.R
         R["o"].append(o); R["s"].append(s); R["a"].append(self._last)
         R["lp"].append(self._lp); R["r"].append(r * self.rs); R["v"].append(self._v)
-        self._s2, self._o2, self._done = s2, o2, done
+        self._s2, self._o2 = s2, o2
 
     def end_episode(self):
         R = self.R
@@ -81,7 +81,7 @@ class MAPPO:
         adv = np.zeros(T, np.float32)
         gae = 0.0
         for t in reversed(range(T)):
-            nv = (0.0 if self._done else v_last) if t == T - 1 else v[t + 1]
+            nv = v_last if t == T - 1 else v[t + 1]
             delta = r[t] + self.gamma * nv - v[t]
             gae = delta + self.gamma * self.lam * gae
             adv[t] = gae
@@ -144,7 +144,6 @@ class MADDPG:
         self.B_s2 = np.zeros((buffer, STATE_DIM), np.float32)
         self.B_a = np.zeros((buffer, M), np.int64)
         self.B_r = np.zeros(buffer, np.float32)
-        self.B_done = np.zeros(buffer, np.float32)
         self.steps = 0
         self.name = name
         self.eps = 0.0
@@ -160,11 +159,10 @@ class MADDPG:
         self._last = a
         return self.decode(a)
 
-    def observe(self, o, s, r, o2, s2, done=False):
+    def observe(self, o, s, r, o2, s2):
         i = self.i
         self.B_o[i], self.B_s[i], self.B_a[i], self.B_r[i] = o, s, self._last, r * self.rs
         self.B_o2[i], self.B_s2[i] = o2, s2
-        self.B_done[i] = float(done)
         self.i = (i + 1) % self.cap
         self.n = min(self.n + 1, self.cap)
         self.steps += 1
@@ -184,7 +182,7 @@ class MADDPG:
         a1h = F.one_hot(a, self.nA).float()
         with torch.no_grad():
             a2 = F.one_hot(self.actor_t(o2).argmax(-1), self.nA).float()
-            y = r.unsqueeze(1) + self.gamma * (1 - t(self.B_done[idx]).unsqueeze(1)) * self.critic_t(self._cin(s2, o2, a2)).squeeze(-1)
+            y = r.unsqueeze(1) + self.gamma * self.critic_t(self._cin(s2, o2, a2)).squeeze(-1)
         q = self.critic(self._cin(s, o, a1h)).squeeze(-1)
         lc = F.mse_loss(q, y)
         self.oc.zero_grad(); lc.backward()

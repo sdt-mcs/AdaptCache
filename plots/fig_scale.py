@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Plot task performance and training time against fleet size."""
+"""New figure (fig_scale.pdf): completion and H-P timeout vs. number of UAVs (devices scaled with M),
+plus training wall time; medium load."""
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

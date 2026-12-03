@@ -1,4 +1,4 @@
-"""Log loading and plotting helpers."""
+"""Shared helpers: every plot reads results/summary.json or raw logs. No data constants."""
 import glob
 import json
 import os

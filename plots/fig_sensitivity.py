@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Plot sensitivity to history-window and weight-adjustment settings."""
+"""Fig. 7 (fig5_sensitivity_v2.pdf): (a) completion over delta x W, (b) completion and H-P timeout
+over Delta_w. The default cell (delta=0.05, W=100, Delta_w=0.10) comes from the main runs."""
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

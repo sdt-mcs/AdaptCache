@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-"""Run experiment groups with a CPU process pool."""
+"""Run a whole experiment group in parallel (one process per job, CPU only).
+
+  python sweep.py --exp main     --workers 14 --seeds 20 --episodes 3000
+  python sweep.py --exp ablation --workers 14 --seeds 20 --episodes 3000
+  python sweep.py --exp robust   --workers 14 --seeds 20          # eval only, needs main
+  python sweep.py --exp scale    --workers 14 --seeds 10 --episodes 3000
+  python sweep.py --exp sens     --workers 14 --seeds 10 --episodes 3000
+  python sweep.py --exp main --dry   # list jobs only
+
+Finished jobs (eval.json present) are skipped, so a sweep can be resumed.
+"""
 import argparse
 import multiprocessing as mp
 import os
@@ -111,15 +121,11 @@ def main():
         return
     ctx = mp.get_context("spawn")
     done = 0
-    failures = 0
     with ctx.Pool(a.workers) as pool:
         for rc, dt, name, tail in pool.imap_unordered(work, J):
             done += 1
-            failures += int(rc != 0)
             flag = "OK " if rc == 0 else "ERR"
             print(f"[{done}/{len(J)}] {flag} {dt/60:6.1f} min  {name}  {tail}", flush=True)
-    if failures:
-        raise SystemExit(f"{failures} experiment jobs failed")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,10 @@
-"""QMIX, independent Q-learning and sequential control policies."""
+"""Value-based learners: QMIX (ADAPTCACHE and its variants), IQL, Sequential-DQN.
+
+Hyper-parameters follow Table 4 of the paper: lr 1e-4, discount 0.99,
+batch 32, buffer 10,000, train every 10 slots, soft target update tau=0.005
+every 200 slots, epsilon 1.0 -> 0.05 with decay 0.995 per episode,
+2 x 128 ReLU agent networks, 64-unit hypernetwork mixer.
+"""
 import numpy as np
 import torch
 import torch.nn as nn
@@ -6,7 +12,7 @@ import torch.nn.functional as F
 
 from .env import OBS_DIM, STATE_DIM, N_TEMPLATES
 
-# action adapters
+# ------------------------------------------------------------ action adapters
 ADAPTERS = {
     # name: (n_actions, decode(flat int array) -> dict for env.step)
     "param": (126, lambda a: dict(move=a // 14, flag=(a % 14) // 7, param=a % 7)),
@@ -69,12 +75,10 @@ class Replay:
         self.s2 = np.zeros((cap, STATE_DIM), np.float32)
         self.a = np.zeros((cap, M), np.int64)
         self.r = np.zeros(cap, np.float32)
-        self.done = np.zeros(cap, np.float32)
 
-    def add(self, o, s, a, r, o2, s2, done=False):
+    def add(self, o, s, a, r, o2, s2):
         i = self.i
         self.o[i], self.s[i], self.a[i], self.r[i], self.o2[i], self.s2[i] = o, s, a, r, o2, s2
-        self.done[i] = float(done)
         self.i = (i + 1) % self.cap
         self.n = min(self.n + 1, self.cap)
 
@@ -82,7 +86,7 @@ class Replay:
         idx = rng.randint(0, self.n, B)
         t = torch.from_numpy
         return (t(self.o[idx]), t(self.s[idx]), t(self.a[idx]), t(self.r[idx]),
-                t(self.o2[idx]), t(self.s2[idx]), t(self.done[idx]))
+                t(self.o2[idx]), t(self.s2[idx]))
 
 
 class ValueLearner:
@@ -133,8 +137,8 @@ class ValueLearner:
             out.update(self.frozen_move.decode(self.frozen_move.greedy(obs)))
         return out
 
-    def observe(self, o, s, r, o2, s2, done=False):
-        self.buf.add(o, s, self._last, r * self.rs, o2, s2, done)
+    def observe(self, o, s, r, o2, s2):
+        self.buf.add(o, s, self._last, r * self.rs, o2, s2)
         self.steps += 1
         if self.steps % self.train_every == 0 and self.buf.n >= self.batch:
             self._update()
@@ -145,17 +149,17 @@ class ValueLearner:
         self.eps = max(self.eps_end, self.eps * self.eps_decay)
 
     def _update(self):
-        o, s, a, r, o2, s2, done = self.buf.sample(self.batch, self.rng)
+        o, s, a, r, o2, s2 = self.buf.sample(self.batch, self.rng)
         q = self.q(o).gather(2, a.unsqueeze(-1)).squeeze(-1)          # [B, M]
         with torch.no_grad():
             q2 = self.qt(o2).max(-1)[0]                               # [B, M]
         if self.mix is not None:
             qtot = self.mix(q, s)
             with torch.no_grad():
-                y = r + self.gamma * (1 - done) * self.mixt(q2, s2)
+                y = r + self.gamma * self.mixt(q2, s2)
             loss = F.mse_loss(qtot, y)
         else:
-            y = r.unsqueeze(1) + self.gamma * (1 - done.unsqueeze(1)) * q2
+            y = r.unsqueeze(1) + self.gamma * q2
             loss = F.mse_loss(q, y)
         self.opt.zero_grad()
         loss.backward()

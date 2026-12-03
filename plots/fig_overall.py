@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plot task performance across methods and load levels."""
+"""Fig. 3 (overall_final.pdf): six metrics x three loads, mean +/- 95% CI. Layout follows overall_pe.py."""
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

@@ -1,4 +1,10 @@
-"""Service catalog, device types, workload and physical parameters."""
+"""Static description of the post-disaster rescue site (Section 3 of the paper).
+
+Everything here is fixed across methods and seeds: zones, service library,
+device types, phase schedule. Stochastic quantities (device positions, task
+arrivals, burst timing) are drawn inside the environment from its own RNG.
+Service s_j in the paper is index j-1 here.
+"""
 import numpy as np
 
 L = 1000.0            # site side length (m)
@@ -30,7 +36,7 @@ ZONE_NAMES = ["collapse", "medical", "depot"]
 REST_POINT = np.array([370.0, 630.0])   # ~170 m from the collapse zone
 SPREAD = 130.0                          # std of incident points around a zone centre (m)
 
-# services
+# ---------------------------------------------------------------- services
 def s(j):
     return j - 1
 
@@ -55,7 +61,7 @@ REGION_SERVICES = {
     "depot": [s(j) for j in (7, 3, 19, 1, 12, 6, 10, 16, 23)],
 }
 
-# phases
+# ---------------------------------------------------------------- phases
 PHASES = ["ingress", "search", "rotation"]
 PHASE_BOUNDS = (300, 700)                    # slot boundaries in a 1000-slot episode
 PHASE_SCALE = {"ingress": 1.3, "search": 1.0, "rotation": 0.6}   # beta(tau)
@@ -67,7 +73,7 @@ PHASE_REGION_W = {
 }
 LOAD_SCALE = {"low": 0.5, "medium": 1.0, "high": 1.5}
 
-# devices
+# ---------------------------------------------------------------- devices
 # name: count (for N=100), services, priority set, data MB range, Gcycles range,
 #       local CPU (Hz), mobile?, home zone weights {zone: share}
 DEVICE_TYPES = [
@@ -108,7 +114,7 @@ OFF_TYPE_AFFINITY = 0.03  # a_{n,j} for services outside a device type's own set
 REGION_BOOST = 2.0        # a_{n,j} multiplier (1 + REGION_BOOST * w_r) inside S_r
 ZIPF_THETA = 0.8
 
-# energy
+# ---------------------------------------------------------------- energy
 # Rotary-wing propulsion power, Zeng, Xu, Zhang, IEEE TWC 18(4), 2019, Eq. (12)
 # and Table I parameters.
 ZENG = dict(P0=79.8563, Pi=88.6279, U_tip=120.0, v0=4.03, d0=0.6,

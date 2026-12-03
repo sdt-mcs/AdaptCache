@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Plot fleet energy and training reward curves."""
+"""Fig. 4 (fig2_auxiliary_v5_Final.pdf): (a) UAV energy by load, (b) training convergence.
+Curves are greedy-policy probe rewards logged every `probe_every` episodes during training
+(mean +/- 95% CI over seeds); convergence points are computed from the per-episode training
+reward with plots.common.convergence_episode."""
 import json
 import glob
 import os
